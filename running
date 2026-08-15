@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Indoor Doorbell Terminal</title>
+  <style>
+    :root {
+      --bg-color: #0d1117;
+      --card-bg: #161b22;
+      --accent-green: #238636;
+      --accent-blue: #1f6feb;
+      --accent-orange: #d97706;
+      --accent-red: #da3633;
+      --text-main: #f0f6fc;
+      --text-sub: #8b949e;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background-color: var(--bg-color); color: var(--text-main); height: 100vh; display: flex; flex-direction: column; justify-content: space-between; padding: 2rem; user-select: none; }
+
+    /* Header & Status */
+    header { display: flex; justify-content: space-between; align-items: center; }
+    .status-badge { display: flex; align-items: center; gap: 8px; font-size: 1rem; color: var(--text-sub); background: var(--card-bg); padding: 8px 16px; border-radius: 20px; }
+    .status-dot { width: 10px; height: 10px; border-radius: 50%; background: #e3b341; }
+    .status-dot.online { background: #3fb950; }
+
+    /* Clock Display */
+    .clock-container { text-align: center; margin: auto 0; }
+    .time { font-size: 5rem; font-weight: 700; tracking: -1px; }
+    .date { font-size: 1.5rem; color: var(--text-sub); margin-top: 0.5rem; }
+
+    /* Active Ring Alert Box */
+    .alert-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(13, 17, 23, 0.95);
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      padding: 2rem;
+      z-index: 100;
+      animation: pulse-border 1.5s infinite alternate;
+    }
+
+    .alert-overlay.active { display: flex; }
+
+    @keyframes pulse-border {
+      0% { box-shadow: inset 0 0 20px rgba(31, 111, 235, 0.4); }
+      100% { box-shadow: inset 0 0 50px rgba(31, 111, 235, 0.9); }
+    }
+
+    .alert-title { font-size: 3rem; margin-bottom: 2rem; color: #58a6ff; text-align: center; }
+
+    /* Action Buttons */
+    .button-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1.5rem; width: 100%; max-width: 800px; }
+    .btn {
+      border: none;
+      padding: 1.8rem;
+      font-size: 1.5rem;
+      font-weight: 600;
+      border-radius: 16px;
+      color: white;
+      cursor: pointer;
+      transition: transform 0.1s ease, filter 0.2s ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .btn:active { transform: scale(0.96); }
+    .btn-green { background-color: var(--accent-green); }
+    .btn-blue { background-color: var(--accent-blue); }
+    .btn-orange { background-color: var(--accent-orange); }
+    .btn-red { background-color: var(--accent-red); }
+
+    /* Toast Response Feedback */
+    .toast { display: none; position: fixed; bottom: 2rem; left: 50%; transform: translateX(-50%); background: #21262d; color: var(--text-main); padding: 1rem 2rem; border-radius: 30px; border: 1px solid #30363d; font-size: 1.2rem; }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>Front Door</h1>
+    <div class="status-badge">
+      <div id="statusDot" class="status-dot"></div>
+      <span id="statusText">Connecting...</span>
+    </div>
+  </header>
+
+  <!-- Idle Dashboard Screen -->
+  <main class="clock-container">
+    <div id="clock" class="time">00:00</div>
+    <div id="date" class="date">Loading date...</div>
+  </main>
+
+  <!-- Incoming Doorbell Ring Alert Overlay -->
+  <div id="alertOverlay" class="alert-overlay">
+    <div class="alert-title">🔔 Someone is at the door!</div>
+    <div class="button-grid">
+      <button class="btn btn-green" onclick="sendReply('Approve')">Approve / Open</button>
+      <button class="btn btn-blue" onclick="sendReply('Be right there!')">Be Right There</button>
+      <button class="btn btn-orange" onclick="sendReply('Please leave package')">Leave Package</button>
+      <button class="btn btn-red" onclick="dismissAlert()">Dismiss</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast">Response Sent</div>
+
+  <script>
+    // === CONFIGURATION ===
+    const NTFY_TOPIC = "YOUR_NTFY_TOPIC"; // Topic outdoor CYD publishes rings to
+    const REPLY_TOPIC = "YOUR_NTFY_TOPIC_REPLY"; // Topic outdoor CYD listens to for responses
+
+    let autoDismissTimer = null;
+
+    // --- 1. Real-time Digital Clock ---
+    function updateClock() {
+      const now = new Date();
+      document.getElementById('clock').textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      document.getElementById('date').textContent = now.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
+    }
+    setInterval(updateClock, 1000);
+    updateClock();
+
+    // --- 2. Web Audio API Synthetic Chime (No MP3 required) ---
+    function playChime() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        const ctx = new AudioCtx();
+        
+        // Ding (High tone)
+        const osc1 = ctx.createOscillator();
+        const gain1 = ctx.createGain();
+        osc1.frequency.setValueAtTime(659.25, ctx.currentTime); // E5
+        gain1.gain.setValueAtTime(0.5, ctx.currentTime);
+        gain1.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 1.2);
+        osc1.connect(gain1);
+        gain1.connect(ctx.destination);
+        osc1.start(ctx.currentTime);
+        osc1.stop(ctx.currentTime + 1.2);
+
+        // Dong (Low tone)
+        const osc2 = ctx.createOscillator();
+        const gain2 = ctx.createGain();
+        osc2.frequency.setValueAtTime(523.25, ctx.currentTime + 0.4); // C5
+        gain2.gain.setValueAtTime(0.6, ctx.currentTime + 0.4);
+        gain2.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 2.0);
+        osc2.connect(gain2);
+        gain2.connect(ctx.destination);
+        osc2.start(ctx.currentTime + 0.4);
+        osc2.stop(ctx.currentTime + 2.0);
+      } catch (e) {
+        console.error("Audio playback error:", e);
+      }
+    }
+
+    // --- 3. Server-Sent Events (SSE) Listener ---
+    function connectSSE() {
+      const eventSource = new EventSource(`https://ntfy.sh/${NTFY_TOPIC}/sse`);
+
+      eventSource.onopen = () => {
+        document.getElementById('statusDot').classList.add('online');
+        document.getElementById('statusText').textContent = "Doorbell Connected";
+      };
+
+      eventSource.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        if (data.event === "message") {
+          triggerAlert();
+        }
+      };
+
+      eventSource.onerror = () => {
+        document.getElementById('statusDot').classList.remove('online');
+        document.getElementById('statusText').textContent = "Reconnecting...";
+        eventSource.close();
+        setTimeout(connectSSE, 5000); // Auto-reconnect
+      };
+    }
+
+    // --- 4. Alert Handling & Responses ---
+    function triggerAlert() {
+      playChime();
+      document.getElementById('alertOverlay').classList.add('active');
+
+      // Auto-dismiss screen after 45 seconds if unhandled
+      clearTimeout(autoDismissTimer);
+      autoDismissTimer = setTimeout(dismissAlert, 45000);
+    }
+
+    function dismissAlert() {
+      document.getElementById('alertOverlay').classList.remove('active');
+      clearTimeout(autoDismissTimer);
+    }
+
+    function sendReply(messageText) {
+      fetch(`https://ntfy.sh/${REPLY_TOPIC}`, {
+        method: 'POST',
+        body: messageText,
+        headers: { 'Title': 'Room Response', 'Priority': 'high' }
+      })
+      .then(() => showToast(`Sent: "${messageText}"`))
+      .catch(err => showToast("Failed to send response"));
+
+      dismissAlert();
+    }
+
+    function showToast(text) {
+      const toast = document.getElementById('toast');
+      toast.textContent = text;
+      toast.style.display = 'block';
+      setTimeout(() => { toast.style.display = 'none'; }, 3000);
+    }
+
+    // Start listening on load
+    connectSSE();
+  </script>
+</body>
+</html>
